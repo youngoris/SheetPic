@@ -33,6 +33,7 @@ Download images from URLs and embed them directly into Excel cells.
 - **URL column detection**: Auto-detects columns containing image URLs
 - **Reusable URL library**: Import a SKU/barcode table with image URLs and optional product fields, then embed images and selected fields into future barcode-only sheets
 - **Thumbnail parameter stripping**: Removes CDN resize params (`!200x200`, `?width=300`, `?x-oss-process=...`) to download originals
+- **URL fallback**: Preserves signed URLs and retries the table's original URL if the full-size URL fails
 - **Background handling**: Choose white-background JPG or preserve source alpha as transparent PNG. JPG sources cannot be made transparent.
 - **Aspect ratio preservation**: Images scale to fit row height while keeping original proportions
 - **Configurable size**: Set max dimension (default 500px), or insert original resolution
@@ -42,6 +43,7 @@ Download images from URLs and embed them directly into Excel cells.
 - **Bilingual UI**: Auto-detects system language (Chinese / English)
 - **Stop button**: Gracefully halt any running task
 - **Transparent logs**: Real-time status with clear error messages (`404`, `Timeout`, `Empty`)
+- **Embed diagnostics**: Failed images report their Excel row, SKU/ID, and download or embed error; all-failed runs show a failure status
 - **Anti-blocking**: Realistic User-Agent headers
 
 ---

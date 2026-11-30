@@ -367,7 +367,7 @@ def test_embed_process_uses_url_library_without_url_column(tmp_path, monkeypatch
         assert ws.cell(row=1, column=3).value == '商品全名'
         assert ws.cell(row=2, column=1).value == 'A001'
         assert ws.cell(row=3, column=1).value == 'A002'
-        assert ws.cell(row=3, column=2).value == app.T['msg_dl_fail']
+        assert ws.cell(row=3, column=2).value == app.T['msg_dl_skip']
     finally:
         wb.close()
 
