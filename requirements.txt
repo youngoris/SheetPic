@@ -6,3 +6,4 @@ xlrd>=2.0
 lxml>=4.9
 PyInstaller>=5.0
 tkinterdnd2>=0.3
+packaging>=23.0

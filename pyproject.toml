@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sheetpic"
+version = "1.0.46"
+description = "Batch Image Extract & Embed Tool for Spreadsheets"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=1.5",
+    "openpyxl>=3.0",
+    "requests>=2.28",
+    "Pillow>=9.0",
+    "xlrd>=2.0",
+    "lxml>=4.9",
+    "tkinterdnd2>=0.3",
+    "packaging>=23.0",
+]
+
+[project.optional-dependencies]
+build = [
+    "PyInstaller>=5.0",
+]
+dev = [
+    "pytest>=7.0",
+    "ruff>=0.4",
+]
+
+[project.scripts]
+sheetpic = "sheetpic:main"
+
+[tool.setuptools]
+py-modules = ["sheetpic"]
+packages = ["sheetpic_core", "sheetpic_core.engines", "sheetpic_core.ui"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"

@@ -13,38 +13,42 @@
 
 ## Features
 
-Two modes in one app, switch via tabs:
+Two modes in one app, switch via tabs (or run headlessly via CLI):
 
 ### Extract (提取图片)
 
 Download or export images from spreadsheets into a local folder.
 
-- **Dual-source parsing**: `Pandas` for text/URL columns, `OpenPyXL` for embedded cell images
+- **Single-pass `.xlsx` parsing**: Reads cell values, embedded images, and cell hyperlinks (`cell.hyperlink.target`) in one pass
 - **Smart header detection**: Auto-locates the header row even if data starts at row 5
 - **Multi-column merge**: When multiple columns contain images, auto-selects the richest column
-- **Same-name skip**: Existing output filenames are skipped to avoid duplicate downloads
-- **Retry failed downloads**: Retry only failed extract downloads after a run completes
-- **Clipboard mode**: Copy a table from anywhere, paste and process
+- **Signed URL protection & fallback**: Preserves signed CDN URLs (`OSS`, `S3`, `GCS`, `COS`, `token`) and retries the original URL when thumbnail-stripped URLs fail
+- **Background & shape options**: Keep original or render onto a white background / square canvas
+- **Fast same-name skip**: Pre-scans output folder once to skip existing non-empty files in O(1)
+- **Retry failed downloads & CSV export**: Retry only failed downloads or export failed items to CSV
+- **Clipboard & drag-and-drop**: Drop spreadsheet files directly or paste table data from clipboard
 
 ### Embed (嵌入图片)
 
 Download images from URLs and embed them directly into Excel cells.
 
-- **URL column detection**: Auto-detects columns containing image URLs
-- **Reusable URL library**: Import a SKU/barcode table with image URLs and optional product fields, then embed images and selected fields into future barcode-only sheets
-- **Thumbnail parameter stripping**: Removes CDN resize params (`!200x200`, `?width=300`, `?x-oss-process=...`) to download originals
-- **URL fallback**: Preserves signed URLs and retries the table's original URL if the full-size URL fails
+- **URL & hyperlink column detection**: Auto-detects columns containing image URLs or HTTP hyperlinks
+- **SQLite-backed URL library**: Import SKU/barcode tables with image URLs and optional product fields (automatically migrated from legacy JSON config)
+- **Thumbnail parameter stripping & URL fallback**: Removes CDN resize params (`!200x200`, `?width=300`, `?x-oss-process=...`) while preserving signed URLs and retrying the table's original URL if needed
+- **Disk-backed URL deduplication cache**: Avoids duplicate downloads and keeps memory flat on large sheets
 - **Background handling**: Choose white-background JPG or preserve source alpha as transparent PNG. JPG sources cannot be made transparent.
-- **Aspect ratio preservation**: Images scale to fit row height while keeping original proportions
-- **Configurable size**: Set max dimension (default 500px), or insert original resolution
+- **Aspect ratio preservation & configurable sizing**: Set max dimension (default 500px or original resolution) and Excel row height (default 40pt); column width scales monotonically to fit the widest embedded image
+- **Multi-sheet write-original**: Preserves formatting on the actually selected worksheet
+- **Retry failed embeds**: Re-download failed rows and patch the generated `.xlsx` in place
 
 ### Shared
 
-- **Bilingual UI**: Auto-detects system language (Chinese / English)
-- **Stop button**: Gracefully halt any running task
-- **Transparent logs**: Real-time status with clear error messages (`404`, `Timeout`, `Empty`)
+- **1-click in-app auto-update**: Downloads platform installers inside the app (with domestic proxy fallback and `SHA256SUMS.txt` verification) and replaces/restarts automatically
+- **Live bilingual UI**: Auto-detects system language (Chinese / English) and switches in place without restarting
+- **Stop button**: Cooperative cancellation that halts workers quickly
+- **Transparent logs & failure export**: Read-only log viewer with clear status, Clear Log, and UTF-8 CSV failure export
 - **Embed diagnostics**: Failed images report their Excel row, SKU/ID, and download or embed error; all-failed runs show a failure status
-- **Anti-blocking**: Realistic User-Agent headers
+- **Pooled HTTP downloads**: `requests.Session` connection pooling, streaming size guard (50MB), magic-byte image validation, and transient status retry with backoff
 
 ---
 
@@ -67,20 +71,35 @@ Go to [Releases](../../releases) and download:
 
 ## Usage
 
-### Extract mode (提取)
+### GUI
 
-1. Select an Excel/CSV file, or click **Clipboard** to paste data
-2. Choose the **Image Source** column (auto-detected)
-3. Choose the **Filename** column (e.g., SKU/Code)
-4. Click **Start** -- images are saved to a folder
+```bash
+python sheetpic.py
+```
 
-### Embed mode (嵌入)
+#### Extract mode (提取)
 
-1. Select an Excel/CSV file containing image URLs, or import a reusable URL library first
-2. Choose the **URL column** or **URL Library**, plus the **SKU/ID column**
-3. Select optional **URL Library Fields**
-4. Set **max dimension** and choose **White JPG** or **Preserve PNG alpha**
-5. Click **Start** -- a new Excel file is created with images embedded in cells
+1. Drag-and-drop or select an Excel/CSV/HTML file, or click **Clipboard** to paste data
+2. Choose the **Image Source** column (auto-detected) and **Filename** column (e.g., SKU/Code)
+3. Optionally choose **White** background / **Square** shape
+4. Click **Start** — images are saved to a folder
+
+#### Embed mode (嵌入)
+
+1. Select an Excel/CSV/HTML file containing image URLs, or import a reusable URL library first
+2. Choose the **URL column** or **URL Library**, plus the **SKU/ID column** and optional **URL Library Fields**
+3. Set **max dimension**, **row height (pt)**, and choose **White JPG** or **Preserve PNG alpha**
+4. Click **Start** — a new Excel file is created with images embedded in cells
+
+### Headless CLI
+
+```bash
+# Extract images
+python sheetpic.py --extract products.xlsx -o ./output --extract-bg white --extract-shape square
+
+# Embed images
+python sheetpic.py --embed products.xlsx -o ./output --max-dim 500 --row-height 48 --embed-bg transparent
+```
 
 ---
 
@@ -90,12 +109,18 @@ Go to [Releases](../../releases) and download:
 git clone https://github.com/youngoris/SheetPic.git
 cd SheetPic
 
-pip install -r requirements.txt
+pip install -r requirements.txt pytest
 
+# Run tests
+pytest -v
+
+# Launch GUI
 python sheetpic.py
 ```
 
 ### Build locally
+
+`build.py` is the single packaging source of truth shared by macOS, Windows, and GitHub Actions:
 
 ```bash
 # macOS (produces dist/SheetPic.dmg)
@@ -107,23 +132,34 @@ python build.py
 
 ### CI/CD
 
-Pushing a `v*` tag triggers GitHub Actions to build macOS ARM64 and Windows x64 binaries, then auto-creates a Release.
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
+- **CI (`.github/workflows/ci.yml`)**: Runs `pytest` on all feature branches and pull requests (Python 3.12 & 3.13).
+- **Release (`.github/workflows/release.yml`)**: Runs on pushes to `main` (or manual dispatch), verifies `pytest` passes, auto-bumps patch version, builds macOS ARM64 DMG and Windows x64 EXE via `build.py --ci`, and publishes a GitHub Release.
 
 ---
 
-## Tech Stack
+## Architecture
 
-- **GUI**: Tkinter + ttk
-- **Excel**: OpenPyXL (read/write/embed)
-- **Data**: Pandas (CSV/HTML/Excel parsing)
-- **Download**: requests + ThreadPoolExecutor (10 workers)
-- **Image**: Pillow (resize/format conversion)
-- **Packaging**: PyInstaller
+```text
+sheetpic.py                  # Thin GUI/CLI entrypoint & backward-compatible facade
+sheetpic_core/
+├── version.py               # APP_VERSION & prerelease-safe SemVer comparison
+├── lazy.py                  # Lazy module proxies for fast startup
+├── i18n.py                  # Bilingual translations & OS language detection
+├── storage.py               # Atomic JSON settings + SQLite URL library store
+├── table_loader.py          # Single-pass XLSX loader, hyperlink extraction, header scoring
+├── image_ops.py             # Pillow transforms & magic-byte image detection
+├── downloader.py            # Pooled Session downloader, URL cleaning/fallback, disk cache
+├── export.py                # UTF-8-SIG failure report CSV exporter
+├── cli.py                   # Headless CLI runner
+├── engines/
+│   ├── extract.py           # Pure headless Extract engine
+│   └── embed.py             # Pure headless Embed engine (with in-place retry)
+└── ui/
+    ├── theme.py             # Cross-platform fonts & ttk styling
+    ├── extract_tab.py       # Extract tab widgets
+    ├── embed_tab.py         # Embed tab widgets
+    └── app.py               # Main Tkinter controller & UI queue
+```
 
 ---
 
