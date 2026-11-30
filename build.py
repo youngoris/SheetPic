@@ -16,6 +16,14 @@ import shutil
 import subprocess
 import sys
 
+# Ensure UTF-8 console output on Windows CI runners (default cp1252 cannot encode CJK)
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 APP_NAME = "SheetPic"
 MAIN_SCRIPT = "sheetpic.py"
 DIST_DIR = "dist"

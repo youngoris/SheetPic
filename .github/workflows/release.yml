@@ -56,7 +56,7 @@ jobs:
   build-macos-arm64:
     needs: bump
     if: needs.bump.result == 'success' && needs.bump.outputs.tag != ''
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -102,6 +102,8 @@ jobs:
           pip install -r requirements.txt
 
       - name: Build Windows EXE via build.py
+        env:
+          PYTHONIOENCODING: utf-8
         run: python build.py --ci
 
       - name: Upload EXE
