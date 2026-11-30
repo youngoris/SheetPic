@@ -171,10 +171,11 @@ LANG_MAP = {
         'msg_embed_done': "耗时: {:.1f}s\n嵌入成功: {}\n失败: {}\n输出文件: {}",
         'msg_embed_row_fail': "❌ Excel第 {} 行 (SKU/ID: {}): {}",
         'msg_image_embed_fail': "[嵌入失败] {}",
-        'log_embed_url_fallback': "原图链接未能下载图片，正在尝试表格中的原始链接...",
+        'log_embed_url_fallback': "原图链接未能下载图片，正在尝试表格中的原始链接: {}",
         'embed_status_failed': "嵌入失败",
         'embed_status_partial': "完成 (有失败)",
         'msg_dl_fail': "[下载失败]",
+        'msg_dl_invalid': "[无效URL]",
         'msg_dl_skip': "[无URL]",
         'msg_same_name_skip': "⏭ {}: [同名跳过] 文件已存在",
         'msg_invalid_url': "⚠️ {}: [无效URL] {}",
@@ -262,10 +263,11 @@ LANG_MAP = {
         'msg_embed_done': "Time: {:.1f}s\nEmbedded: {}\nFailed: {}\nOutput: {}",
         'msg_embed_row_fail': "❌ Excel row {} (SKU/ID: {}): {}",
         'msg_image_embed_fail': "[Embed Error] {}",
-        'log_embed_url_fallback': "Could not download the full-size image; trying the original table URL...",
+        'log_embed_url_fallback': "Could not download the full-size image; trying the original table URL: {}",
         'embed_status_failed': "Embed failed",
         'embed_status_partial': "Completed with errors",
         'msg_dl_fail': "[Download Failed]",
+        'msg_dl_invalid': "[Invalid URL]",
         'msg_dl_skip': "[No URL]",
         'msg_same_name_skip': "⏭ {}: [Same Name Skip] File already exists",
         'msg_invalid_url': "⚠️ {}: [Invalid URL] {}",
@@ -2006,7 +2008,12 @@ class SheetPicApp:
                                 self.root.after(0, lambda v=val: self.log(
                                     self.T['msg_invalid_url'].format(base_name, v[:60])))
                                 continue
-                        val = self.clean_url(val.split('?')[0].split('!')[0])
+                        try:
+                            val = self.clean_url(val.split('?')[0].split('!')[0])
+                        except ValueError:
+                            self.root.after(0, self.log,
+                                            self.T['msg_invalid_url'].format(base_name, val[:60]))
+                            continue
                         row_images.append(('url', val))
 
                 if not row_images:
@@ -2365,9 +2372,10 @@ class SheetPicApp:
         keys = {unquote(part.split('=', 1)[0]).lower() for part in query_parts}
         # Signed URLs must retain the exact path, parameter order and encoding.
         signed_keys = {'signature', 'sig', 'sign', 'token', 'auth', 'authorization',
-                       'auth_key', 'ossaccesskeyid', 'accesskeyid', 'policy'}
+                       'auth_key', 'ossaccesskeyid', 'accesskeyid', 'policy',
+                       'q-signature', 'q-sign-algorithm'}
         if keys & signed_keys or any(
-                key.startswith(('x-amz-', 'x-oss-')) and key != 'x-oss-process'
+                key.startswith(('x-amz-', 'x-oss-', 'x-goog-')) and key != 'x-oss-process'
                 for key in keys):
             return original
         resize_keys = {'width', 'height', 'w', 'h', 'size', 'resize', 'quality',
@@ -2403,7 +2411,7 @@ class SheetPicApp:
             if is_ok or not self.is_running:
                 return is_ok, result
             if index + 1 < len(candidates):
-                self.root.after(0, self.log, self.T['log_embed_url_fallback'])
+                self.root.after(0, self.log, self.T['log_embed_url_fallback'].format(original_url[:80]))
         return False, result
 
     def _download_embed_url(self, url, max_dim=None, bg_mode=EMBED_BG_WHITE):
@@ -2427,7 +2435,7 @@ class SheetPicApp:
                 elif r.status_code == 404:
                     return False, self.T['msg_404'].format(url[:50])
                 else:
-                    return False, self.T['msg_err'].format(url[:50], f"HTTP {r.status_code} ({url[:60]})")
+                    return False, self.T['msg_err'].format(url[:50], f"HTTP {r.status_code}")
             except requests.exceptions.Timeout:
                 if attempt == 0:
                     continue
@@ -2503,6 +2511,7 @@ class SheetPicApp:
 
         # Collect URLs
         rows_data = []
+        invalid_urls = {}
         row_library_records = []
         library_matches = 0
         for i in range(total):
@@ -2517,9 +2526,8 @@ class SheetPicApp:
                 url_raw_value = self.df.iloc[i, url_col_idx]
                 url_raw = str(url_raw_value).strip()
                 url = _extract_http_url(url_raw_value)
-                if not url and url_raw and url_raw.lower() != 'nan':
-                    self.root.after(0, self.log, self.T['msg_invalid_url'].format(
-                        f"Row {i+1}", url_raw[:60]))
+                if not url and not _is_blank(url_raw_value) and url_raw.lower() not in ('nan', 'none'):
+                    invalid_urls[i] = url_raw[:60]
             rows_data.append(url)
             row_library_records.append(record)
 
@@ -2540,10 +2548,15 @@ class SheetPicApp:
                     break
                 if url:
                     futures[executor.submit(self.download_to_bytesio, url, max_dim, bg_mode)] = i
+                elif i in invalid_urls:
+                    invalid_msg = f"{self.T['msg_dl_invalid']} {invalid_urls[i]}"
+                    futures[executor.submit(lambda msg=invalid_msg: (False, msg))] = i
                 else:
                     futures[executor.submit(lambda: (False, self.T['msg_dl_skip']))] = i
 
             completed = 0
+            download_ok = 0
+            download_fail = 0
             for future in concurrent.futures.as_completed(futures):
                 if not self.is_running:
                     break
@@ -2554,7 +2567,11 @@ class SheetPicApp:
                     is_ok, result = False, str(e)
                 row_results[row_idx] = (is_ok, result)
                 completed += 1
-                self.root.after(0, self.update_progress_emb, completed, total, success, fail)
+                if is_ok:
+                    download_ok += 1
+                else:
+                    download_fail += 1
+                self.root.after(0, self.update_progress_emb, completed, total, download_ok, download_fail)
 
         # Embed images into sheet
         for i, result in enumerate(row_results):
@@ -2566,8 +2583,8 @@ class SheetPicApp:
             is_ok, data = result
 
             excel_row = header_row_excel + 1 + i
-            code = (_normalize_lookup_code(self.df.iloc[i, sku_col_idx])
-                    if sku_col_idx is not None else '-')
+            code = ((_normalize_lookup_code(self.df.iloc[i, sku_col_idx])
+                     if sku_col_idx is not None else '') or '-')
             if not write_original:
                 # Write cell values for new-workbook mode
                 out_col = 1
@@ -2610,12 +2627,18 @@ class SheetPicApp:
                         excel_row, code, reason))
                     fail += 1
             else:
-                marker = self.T['msg_dl_fail'] if rows_data[i] else self.T['msg_dl_skip']
+                if rows_data[i]:
+                    marker = self.T['msg_dl_fail']
+                elif i in invalid_urls:
+                    marker = self.T['msg_dl_invalid']
+                else:
+                    marker = self.T['msg_dl_skip']
                 ws.cell(row=excel_row, column=img_header_col, value=marker)
+                detail = str(data).lstrip("❌⚠️ ").strip()
                 self.root.after(0, self.log, self.T['msg_embed_row_fail'].format(
-                    excel_row, code, data))
+                    excel_row, code, detail))
                 fail += 1
-            self.root.after(0, self.update_progress_emb, i + 1, total, success, fail)
+            self.root.after(0, self.update_progress_emb, total, total, success, fail, False)
 
         # Handle stopped rows
         if not self.is_running:
@@ -2730,11 +2753,11 @@ class SheetPicApp:
 
         return out_file, ws, wb_out, img_header_col, header_row_excel
 
-    def update_progress_emb(self, current, total, success, fail):
+    def update_progress_emb(self, current, total, success, fail, show_eta=True):
         if not self.is_running:
             return
         self.progress['value'] = current
-        eta = self._format_eta(current, total)
+        eta = self._format_eta(current, total) if show_eta else ""
         self.lbl_status.config(text=self.T['embed_status_run'].format(current, total, success, fail) + eta)
 
     def embed_error_finish(self, error):
@@ -2758,7 +2781,7 @@ class SheetPicApp:
             self.log("-" * 20)
             self.log(msg.replace("\n", " "))
             if success > 0:
-                messagebox.showinfo("Done", msg)
+                messagebox.showinfo(status, msg)
                 self._open_folder(os.path.dirname(path))
         else:
             self.lbl_status.config(text="Stopped")

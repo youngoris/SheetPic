@@ -47,6 +47,8 @@ def test_clean_url_preserves_other_parameters(app, url, expected):
     'x-oss-process=image/resize,w_300&OSSAccessKeyId=key&Signature=a%2Fb',
     'width=300&X-Amz-Signature=abc',
     'width=300&token=abc',
+    'width=300&q-sign-algorithm=sha1&q-signature=abc',
+    'width=300&X-Goog-Signature=abc',
 ])
 def test_clean_url_preserves_signed_url_exactly(app, query):
     url = 'https://images.example/p.jpg!200x200?' + query
@@ -78,7 +80,70 @@ def test_download_falls_back_to_original_url(app, monkeypatch, failed_response):
     assert ok
     assert calls == [cleaned, original]
     assert Image.open(result).format == 'JPEG'
-    assert app.T['log_embed_url_fallback'] in app.logs
+    assert app.T['log_embed_url_fallback'].format(original[:80]) in app.logs
+
+
+def test_download_fallback_returns_original_error_when_both_fail(app, monkeypatch):
+    original = 'https://images.example/p.png?width=300&object=42'
+    cleaned = 'https://images.example/p.png?object=42'
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        return SimpleNamespace(status_code=403, content=b'Forbidden', headers={})
+
+    monkeypatch.setattr(sheetpic.requests, 'get', get)
+    ok, reason = app.download_to_bytesio(original)
+
+    assert not ok
+    assert calls == [cleaned, original]
+    assert 'HTTP 403' in reason
+    assert reason.count(original[:50]) == 1
+
+
+def test_download_handles_malformed_url_value_error(app):
+    ok, reason = app.download_to_bytesio('http://[bad/p.png')
+    assert not ok
+    assert '[无效URL]' in reason
+
+
+def test_extract_skips_malformed_url_without_crashing(app, tmp_path, monkeypatch):
+    class Widget:
+        def __init__(self):
+            self.options = {}
+
+        def config(self, **kwargs):
+            self.options.update(kwargs)
+
+    value = lambda v: SimpleNamespace(get=lambda: v)
+    app.file_path = 'Clipboard'
+    app.wb = None
+    app.ws = None
+    app.header_row = 0
+    app.df = pd.DataFrame({
+        '条码': ['BAD01', 'OK01'],
+        '链接': ['http://[bad/p.png', 'https://images.example/ok.png'],
+    })
+    app.sorted_img_cols = [{'idx': 1, 'type': 'url'}]
+    app.entry_dest = value(str(tmp_path))
+    app.combo_code = value('条码 (A)')
+    app.combo_img = value('★')
+    app.progress = {}
+    app.lbl_status = Widget()
+    app.btn_run = Widget()
+    app.btn_stop = Widget()
+    app.btn_retry = Widget()
+    app._get_extract_image_options = lambda: {}
+    app._open_folder = lambda _path: None
+    downloaded = []
+    app.download_url = lambda url, base, out_dir, *_args: (downloaded.append((url, base)) or True, 'OK')
+    monkeypatch.setattr(sheetpic.messagebox, 'showinfo', lambda *_args, **_kwargs: None)
+
+    app.run_extract_process()
+
+    assert downloaded == [('https://images.example/ok.png', 'OK01')]
+    assert any('[无效URL]' in line and 'BAD01' in line for line in app.logs)
+    assert app.lbl_status.options['text'] == 'Done'
 
 
 def test_download_uses_signed_url_unchanged(app, monkeypatch):
@@ -169,5 +234,95 @@ def test_embed_reports_row_and_stage_and_marks_all_failed(app, tmp_path):
         assert wb.active['C2'].value == app.T['msg_dl_fail']
         assert '[嵌入失败]' in wb.active['C3'].value
         assert wb.active['C4'].value == app.T['msg_dl_skip']
+    finally:
+        wb.close()
+    assert not any('[无效URL]' in line for line in app.logs)
+
+
+def test_embed_partial_failure_progress_empty_sku_and_invalid_url(app, tmp_path, monkeypatch):
+    class Widget:
+        def __init__(self):
+            self.options = {}
+            self.texts = []
+
+        def config(self, **kwargs):
+            self.options.update(kwargs)
+            if 'text' in kwargs:
+                self.texts.append(kwargs['text'])
+
+    class Progress(dict):
+        def __init__(self):
+            super().__init__()
+            self.values = []
+
+        def __setitem__(self, key, val):
+            super().__setitem__(key, val)
+            if key == 'value':
+                self.values.append(val)
+
+    value = lambda v: SimpleNamespace(get=lambda: v)
+    app.file_path = 'Clipboard'
+    app.header_row = 0
+    app.df = pd.DataFrame({
+        '链接': [
+            'https://images.example/ok.png',
+            'https://images.example/403.png',
+            'not-a-url',
+            None,
+        ],
+        '条码': ['A001', 'A002', 'A003', None],
+    })
+    app.embed_url_col_idx = 0
+    app.embed_sku_col_idx = 1
+    app.entry_dest = value(str(tmp_path))
+    app.entry_max_dim = value('500')
+    app.var_original = value(True)
+    app.var_write_original = value(False)
+    app.progress = Progress()
+    app.lbl_status = Widget()
+    app.btn_run = Widget()
+    app.btn_stop = Widget()
+    app._open_folder = lambda _path: None
+    dialog_titles = []
+    monkeypatch.setattr(
+        sheetpic.messagebox,
+        'showinfo',
+        lambda title, _msg: dialog_titles.append(title),
+    )
+
+    def get(url, **kwargs):
+        if url.endswith('ok.png'):
+            return image_response()
+        return SimpleNamespace(status_code=403, content=b'Forbidden', headers={})
+
+    monkeypatch.setattr(sheetpic.requests, 'get', get)
+    app.run_embed_process()
+
+    # Progress must never jump backward from total to 1 between download and embed phases.
+    assert app.progress.values == sorted(app.progress.values)
+    assert app.lbl_status.options['text'] == app.T['embed_status_partial']
+    assert dialog_titles == [app.T['embed_status_partial']]
+
+    # Row 3 (HTTP 403): no duplicated ❌ icon or duplicated URL.
+    row3_logs = [line for line in app.logs if 'Excel第 3 行' in line]
+    assert len(row3_logs) == 1
+    assert 'A002' in row3_logs[0] and 'HTTP 403' in row3_logs[0]
+    assert row3_logs[0].count('❌') == 1
+    assert row3_logs[0].count('https://images.example/403.png') == 1
+
+    # Row 4 (invalid URL): logged once with real Excel row and marked [无效URL].
+    invalid_logs = [line for line in app.logs if 'not-a-url' in line]
+    assert len(invalid_logs) == 1
+    assert 'Excel第 4 行' in invalid_logs[0] and 'A003' in invalid_logs[0]
+
+    # Row 5 (blank SKU & None URL): SKU falls back to '-', marked [无URL].
+    assert any('Excel第 5 行' in line and '(SKU/ID: -)' in line and '[无URL]' in line
+               for line in app.logs)
+
+    wb = openpyxl.load_workbook(tmp_path / 'Clipboard_Embedded.xlsx')
+    try:
+        assert wb.active['C3'].value == app.T['msg_dl_fail']
+        assert wb.active['C4'].value == app.T['msg_dl_invalid']
+        assert wb.active['C5'].value == app.T['msg_dl_skip']
     finally:
         wb.close()
