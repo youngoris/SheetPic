@@ -12,7 +12,7 @@ import sys
 from tkinter import messagebox
 
 # Keep APP_VERSION literal here for auto_bump.py, build.py, release.yml, and legacy clients' update check.
-APP_VERSION = "1.0.46"
+APP_VERSION = "1.0.47"
 
 from sheetpic_core.downloader import (  # noqa: E402
     EXTRACT_TIMEOUT_RETRIES,

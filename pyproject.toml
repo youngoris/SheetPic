@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sheetpic"
-version = "1.0.46"
+version = "1.0.47"
 description = "Batch Image Extract & Embed Tool for Spreadsheets"
 readme = "README.md"
 license = { text = "MIT" }

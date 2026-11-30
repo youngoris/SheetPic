@@ -1,7 +1,7 @@
 """Application version constants and robust SemVer comparison."""
 import re
 
-APP_VERSION = "1.0.46"
+APP_VERSION = "1.0.47"
 GITHUB_URL = "https://github.com/youngoris/SheetPic"
 
 _SEMVER_RE = re.compile(
